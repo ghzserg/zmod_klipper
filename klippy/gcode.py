@@ -444,10 +444,7 @@ class GCodeIO:
         self.gcode.request_restart('exit')
     m112_r = re.compile(r'^(?:[nN][0-9]+)?\s*[mM]112(?:\s|$)')
     def discard_pending_commands(self):
-        for line in self.pending_commands:
-            if self.m112_r.match(line) is not None:
-                self.gcode.cmd_M112(None)
-            self._respond_raw("ok")
+        self.gcode._process_commands(self.pending_commands)
         self.pending_commands[:] = []
     def _process_data(self, eventtime):
         # Read input, separate by newline, and add to pending_commands
@@ -471,21 +468,21 @@ class GCodeIO:
             if not self.is_processing_data:
                 self._do_debuginput_exit()
             return
-        if self.gcode.cancel_pending:
-            self.discard_pending_commands()
-            return
         # Handle case where multiple commands pending
         if len(pending_commands) < 20:
             # Check for M112 out-of-order
             for line in lines:
                 if self.m112_r.match(line) is not None:
                     self.gcode.cmd_M112(None)
-                elif (not self.is_fileinput and self.is_printer_ready
-                      and self.gcode.cancel_r.match(line)):
-                    pause_resume = self.printer.lookup_object('pause_resume', None)
-                    if pause_resume is not None and pause_resume.request_cancel():
-                        self.reactor.register_callback(pause_resume.finish_cancel)
-                        return
+        if (not self.is_fileinput and self.is_printer_ready
+                and any(self.gcode.cancel_r.match(line) for line in lines)):
+            pause_resume = self.printer.lookup_object('pause_resume', None)
+            if pause_resume is not None and pause_resume.request_cancel():
+                self.reactor.register_callback(pause_resume.finish_cancel)
+                return
+        if self.gcode.cancel_pending:
+            self.discard_pending_commands()
+            return
         if self.is_processing_data:
             if len(pending_commands) >= 20:
                 # Stop reading input

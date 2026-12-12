@@ -38,9 +38,6 @@ class PauseResume:
             return False
         # Сначала прекращаем подачу команд, затем отключаем нагрев.
         self.gcode.cancel_pending = True
-        if self.is_sd_active():
-            self.v_sd.must_pause_work = True
-            self.sd_paused = True
         self.printer.lookup_object("gcode_io").discard_pending_commands()
         self.printer.lookup_object("heaters").turn_off_all_heaters()
         zmod = self.printer.lookup_object("zmod", None)
@@ -128,7 +125,7 @@ class PauseResume:
         self.is_paused = self.pause_command_sent = False
     cmd_CANCEL_PRINT_help = ("Cancel the current print")
     def cmd_CANCEL_PRINT(self, gcmd):
-        if self.is_sd_active() or self.sd_paused:
+        if self.v_sd is not None and self.v_sd.current_file is not None:
             self.v_sd.do_cancel()
         else:
             gcmd.respond_info("action:cancel")
