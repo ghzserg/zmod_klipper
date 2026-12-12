@@ -13,6 +13,7 @@ class PauseResume:
         self.is_paused = False
         self.sd_paused = False
         self.pause_command_sent = False
+        self.cancel_running = False
         self.printer.register_event_handler("klippy:connect",
                                             self.handle_connect)
         self.gcode.register_command("PAUSE", self.cmd_PAUSE,
@@ -32,8 +33,46 @@ class PauseResume:
                                    self._handle_resume_request)
     def handle_connect(self):
         self.v_sd = self.printer.lookup_object('virtual_sdcard', None)
+    def request_cancel(self):
+        if self.gcode.cancel_pending or self.cancel_running:
+            return False
+        # Сначала прекращаем подачу команд, затем отключаем нагрев.
+        self.gcode.cancel_pending = True
+        self.gcode.cancel_generation += 1
+        if self.is_sd_active():
+            self.v_sd.must_pause_work = True
+            self.sd_paused = True
+        self.printer.lookup_object("gcode_io").discard_pending_commands()
+        self.printer.lookup_object("heaters").turn_off_all_heaters()
+        zmod = self.printer.lookup_object("zmod", None)
+        cancel_prepared = getattr(zmod, "_cancel_prepared_print", None)
+        if cancel_prepared is not None:
+            cancel_prepared()
+        return True
+    def finish_cancel(self, eventtime=None):
+        reactor = self.printer.get_reactor()
+        try:
+            # Не закрываем файл, пока его обработчик не завершился.
+            while self.is_sd_active() and not self.printer.is_shutdown():
+                reactor.pause(reactor.monotonic() + 0.05)
+            with self.gcode.get_mutex():
+                if not self.gcode.is_printer_ready:
+                    return
+                self.printer.lookup_object("heaters").turn_off_all_heaters()
+                self.cancel_running = True
+                self.gcode.cancel_pending = False
+                self.gcode.run_script_from_command("CANCEL_PRINT")
+        except self.gcode.error:
+            if eventtime is None:
+                raise
+        finally:
+            self.cancel_running = False
+            self.gcode.cancel_pending = False
     def _handle_cancel_request(self, web_request):
-        self.gcode.run_script("CANCEL_PRINT")
+        if not self.gcode.is_printer_ready:
+            self.gcode.run_script("CANCEL_PRINT")
+        elif self.request_cancel():
+            self.finish_cancel()
     def _handle_pause_request(self, web_request):
         self.gcode.run_script("PAUSE")
     def _handle_resume_request(self, web_request):

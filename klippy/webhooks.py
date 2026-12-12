@@ -456,8 +456,14 @@ class GCodeHelper:
                     cconn.send(tmp)
                     break;
     def _handle_script(self, web_request):
-        self._output_callback_gcode(">> " + web_request.get_str('script'))
-        self.gcode.run_script(web_request.get_str('script'))
+        script = web_request.get_str('script')
+        self._output_callback_gcode(">> " + script)
+        if self.gcode.cancel_r.match(script):
+            pause_resume = self.printer.lookup_object('pause_resume', None)
+            if pause_resume is not None and not pause_resume.cancel_running:
+                pause_resume._handle_cancel_request(web_request)
+                return
+        self.gcode.run_script(script)
     def _handle_restart(self, web_request):
         self.gcode.run_script('restart')
     def _handle_firmware_restart(self, web_request):

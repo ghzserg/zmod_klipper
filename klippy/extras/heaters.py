@@ -112,6 +112,8 @@ class Heater:
                 "Requested temperature (%.1f) out of range (%.1f:%.1f)"
                 % (degrees, self.min_temp, self.max_temp))
         with self.lock:
+            if degrees > 0. and self.printer.lookup_object('gcode').cancel_pending:
+                degrees = 0.
             self.target_temp = degrees
     def get_temp(self, eventtime):
         est_print_time = self.mcu_pwm.get_mcu().estimated_print_time(eventtime)
@@ -353,13 +355,16 @@ class PrinterHeaters:
         gcode = self.printer.lookup_object("gcode")
         reactor = self.printer.get_reactor()
         eventtime = reactor.monotonic()
-        while not self.printer.is_shutdown() and heater.check_busy(eventtime):
+        while (not self.printer.is_shutdown() and not gcode.cancel_pending
+               and heater.check_busy(eventtime)):
             print_time = toolhead.get_last_move_time()
             gcode.respond_raw(self._get_temp(eventtime))
             eventtime = reactor.pause(eventtime + 1.)
     def set_temperature(self, heater, temp, wait=False):
         toolhead = self.printer.lookup_object('toolhead')
         toolhead.register_lookahead_callback((lambda pt: None))
+        if temp > 0. and self.printer.lookup_object('gcode').cancel_pending:
+            return
         heater.set_temp(temp)
         if wait and temp:
             self._wait_for_temperature(heater)
@@ -380,7 +385,8 @@ class PrinterHeaters:
         toolhead = self.printer.lookup_object("toolhead")
         reactor = self.printer.get_reactor()
         eventtime = reactor.monotonic()
-        while not self.printer.is_shutdown():
+        gcode = self.printer.lookup_object('gcode')
+        while not self.printer.is_shutdown() and not gcode.cancel_pending:
             temp, target = sensor.get_temp(eventtime)
             if temp >= min_temp and temp <= max_temp:
                 return

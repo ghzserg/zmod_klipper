@@ -109,6 +109,8 @@ class GCodeDispatch:
         # Command handling
         self.is_printer_ready = False
         self.mutex = printer.get_reactor().mutex()
+        self.cancel_pending = False
+        self.cancel_generation = 0
         self.output_callbacks = []
         self.base_gcode_handlers = self.gcode_handlers = {}
         self.ready_gcode_handlers = {}
@@ -199,7 +201,10 @@ class GCodeDispatch:
         self._respond_state("Ready")
     # Parse input into commands
     args_r = re.compile('([A-Z_]+|[A-Z*])')
-    def _process_commands(self, commands, need_ack=True):
+    cancel_r = re.compile(r'^\s*CANCEL_PRINT[ \t]*(?:;[^\r\n]*)?\s*$', re.I)
+    def _process_commands(self, commands, need_ack=True, generation=None):
+        if generation is None:
+            generation = self.cancel_generation
         for line in commands:
             # Ignore comments and leading/trailing spaces
             line = origline = line.strip()
@@ -217,6 +222,12 @@ class GCodeDispatch:
             params = { parts[i]: parts[i+1].strip()
                        for i in range(1, len(parts), 2) }
             gcmd = GCodeCommand(self, cmd, origline, params, need_ack)
+            # После отмены не выполняем остаток уже начатого скрипта.
+            if generation != self.cancel_generation and cmd != 'M112':
+                if not need_ack:
+                    return
+                gcmd.ack()
+                continue
             # Invoke handler for command
             handler = self.gcode_handlers.get(cmd, self.cmd_default)
             try:
@@ -237,8 +248,17 @@ class GCodeDispatch:
     def run_script_from_command(self, script):
         self._process_commands(script.split('\n'), need_ack=False)
     def run_script(self, script):
+        generation = self.cancel_generation
+        cancelled = self.cancel_pending
         with self.mutex:
-            self._process_commands(script.split('\n'), need_ack=False)
+            if (cancelled or self.cancel_pending
+                    or generation != self.cancel_generation):
+                if any(GCodeIO.m112_r.match(line)
+                       for line in script.split('\n')):
+                    self.cmd_M112(None)
+                return
+            self._process_commands(script.split('\n'), need_ack=False,
+                                   generation=generation)
     def get_mutex(self):
         return self.mutex
     def create_gcode_command(self, command, commandline, params):
@@ -434,6 +454,12 @@ class GCodeIO:
             self.reactor.pause(self.reactor.monotonic() + 0.010)
         self.gcode.request_restart('exit')
     m112_r = re.compile(r'^(?:[nN][0-9]+)?\s*[mM]112(?:\s|$)')
+    def discard_pending_commands(self):
+        for line in self.pending_commands:
+            if self.m112_r.match(line) is not None:
+                self.gcode.cmd_M112(None)
+            self._respond_raw("ok")
+        self.pending_commands[:] = []
     def _process_data(self, eventtime):
         # Read input, separate by newline, and add to pending_commands
         try:
@@ -456,6 +482,16 @@ class GCodeIO:
             if not self.is_processing_data:
                 self._do_debuginput_exit()
             return
+        # Отмена с родного экрана не должна ждать мьютекс G-code.
+        if not self.is_fileinput and self.is_printer_ready:
+            pause_resume = self.printer.lookup_object('pause_resume', None)
+            if (pause_resume is not None and not pause_resume.cancel_running
+                    and any(self.gcode.cancel_r.match(line) for line in lines)):
+                if pause_resume.request_cancel():
+                    self.reactor.register_callback(pause_resume.finish_cancel)
+            if self.gcode.cancel_pending:
+                self.discard_pending_commands()
+                return
         # Handle case where multiple commands pending
         if len(pending_commands) < 20:
             # Check for M112 out-of-order
@@ -472,8 +508,10 @@ class GCodeIO:
         self.is_processing_data = True
         while pending_commands:
             self.pending_commands = []
+            generation = self.gcode.cancel_generation
             with self.gcode_mutex:
-                self.gcode._process_commands(pending_commands)
+                self.gcode._process_commands(pending_commands,
+                                             generation=generation)
             pending_commands = self.pending_commands
         self.is_processing_data = False
         if self.fd_handle is None:
