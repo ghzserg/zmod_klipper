@@ -112,8 +112,6 @@ class Heater:
                 "Requested temperature (%.1f) out of range (%.1f:%.1f)"
                 % (degrees, self.min_temp, self.max_temp))
         with self.lock:
-            if degrees > 0. and self.printer.lookup_object('gcode').cancel_pending:
-                degrees = 0.
             self.target_temp = degrees
     def get_temp(self, eventtime):
         est_print_time = self.mcu_pwm.get_mcu().estimated_print_time(eventtime)
@@ -363,8 +361,6 @@ class PrinterHeaters:
     def set_temperature(self, heater, temp, wait=False):
         toolhead = self.printer.lookup_object('toolhead')
         toolhead.register_lookahead_callback((lambda pt: None))
-        if temp > 0. and self.printer.lookup_object('gcode').cancel_pending:
-            return
         heater.set_temp(temp)
         if wait and temp:
             self._wait_for_temperature(heater)

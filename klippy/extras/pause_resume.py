@@ -38,7 +38,6 @@ class PauseResume:
             return False
         # Сначала прекращаем подачу команд, затем отключаем нагрев.
         self.gcode.cancel_pending = True
-        self.gcode.cancel_generation += 1
         if self.is_sd_active():
             self.v_sd.must_pause_work = True
             self.sd_paused = True
