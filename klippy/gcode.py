@@ -228,11 +228,7 @@ class GCodeDispatch:
             # Invoke handler for command
             handler = self.gcode_handlers.get(cmd, self.cmd_default)
             try:
-                if self.cancel_requested:
-                    self.check_cancel()
                 handler(gcmd)
-                if self.cancel_requested:
-                    self.check_cancel()
             except self.error as e:
                 self._respond_error(str(e))
                 self.printer.send_event("gcode:command_error")
@@ -267,6 +263,10 @@ class GCodeDispatch:
         if self.cancel_requested:
             return
         self.cancel_requested = True
+        self.printer.lookup_object("zmod")._cancel_prepared_print()
+        sd = self.printer.lookup_object("virtual_sdcard", None)
+        if sd is not None and sd.is_active():
+            sd.must_pause_work = True
         self.printer.get_reactor().register_callback(self._finish_cancel)
     def _finish_cancel(self, eventtime):
         with self.mutex:
