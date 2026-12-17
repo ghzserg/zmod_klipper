@@ -505,6 +505,7 @@ class ProbePointsHelper:
         probe_num = 0
         while 1:
             self._raise_tool(not probe_num)
+            self.gcode.check_cancel()
             if probe_num >= len(self.probe_points):
                 results = probe_session.pull_probed_results()
                 done = self._invoke_callback(results)
