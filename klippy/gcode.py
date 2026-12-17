@@ -228,11 +228,7 @@ class GCodeDispatch:
             # Invoke handler for command
             handler = self.gcode_handlers.get(cmd, self.cmd_default)
             try:
-                if self.cancel_requested:
-                    self.check_cancel()
                 handler(gcmd)
-                if self.cancel_requested:
-                    self.check_cancel()
             except self.error as e:
                 self._respond_error(str(e))
                 self.printer.send_event("gcode:command_error")
