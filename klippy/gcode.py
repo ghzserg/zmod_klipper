@@ -197,8 +197,7 @@ class GCodeDispatch:
     def _handle_ready(self):
         self.is_printer_ready = True
         zmod = self.printer.lookup_object("zmod", None)
-        # AD5X подключается после адаптации его VirtualSD.
-        if (not self.cancel_enabled and getattr(zmod, "ff5m", False)
+        if (not self.cancel_enabled
                 and not getattr(zmod, "screen", True)):
             self.cancel_enabled = True
             self.register_command("CANCEL", self.cmd_CANCEL,
