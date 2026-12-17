@@ -110,7 +110,7 @@ class GCodeDispatch:
         self.is_printer_ready = False
         self.mutex = printer.get_reactor().mutex()
         self.cancel_enabled = False
-        self.cancel_state = 0
+        self.cancel_requested = False
         self.output_callbacks = []
         self.base_gcode_handlers = self.gcode_handlers = {}
         self.ready_gcode_handlers = {}
@@ -229,10 +229,10 @@ class GCodeDispatch:
             # Invoke handler for command
             handler = self.gcode_handlers.get(cmd, self.cmd_default)
             try:
-                if self.cancel_state == 1:
+                if self.cancel_requested:
                     self.check_cancel()
                 handler(gcmd)
-                if self.cancel_state == 1:
+                if self.cancel_requested:
                     self.check_cancel()
             except self.error as e:
                 self._respond_error(str(e))
@@ -257,20 +257,22 @@ class GCodeDispatch:
         with self.mutex:
             self._process_commands(script.split('\n'), need_ack=False)
     def check_cancel(self):
-        if self.cancel_state == 1:
+        if self.cancel_requested:
             raise self.error("Operation cancelled")
     def cmd_CANCEL(self, gcmd):
         self.request_cancel()
         self.check_cancel()
     def request_cancel(self):
-        # 0 — нет отмены, 1 — прерывание, 2 — штатная очистка.
-        if self.cancel_state:
+        # Не ждём освобождения mutex для отключения нагрева.
+        self.printer.lookup_object("heaters").turn_off_all_heaters()
+        if self.cancel_requested:
             return
-        self.cancel_state = 1
+        self.cancel_requested = True
         self.printer.get_reactor().register_callback(self._finish_cancel)
     def _finish_cancel(self, eventtime):
         with self.mutex:
-            self.cancel_state = 2
+            # Новый запрос во время очистки не должен потеряться.
+            self.cancel_requested = False
             try:
                 if not self.is_printer_ready:
                     return
@@ -285,14 +287,17 @@ class GCodeDispatch:
                     self.run_script_from_command(
                         "_ZMOD_CANCEL_PREPARED\nTURN_OFF_HEATERS")
             except self.error:
-                # Если штатная отмена не дошла до остановки SD и нагрева,
-                # не запускаем CANCEL_PRINT повторно.
+                if self.cancel_requested:
+                    return
+                # При ошибке макроса закрываем оставшийся файл SD.
                 self.printer.lookup_object("heaters").turn_off_all_heaters()
-                if sd is not None and sd.current_file is not None:
-                    self.run_script_from_command("CANCEL_PRINT_BASE")
-                self.run_script_from_command("_ZMOD_CANCEL_PREPARED")
-            finally:
-                self.cancel_state = 0
+                try:
+                    if sd is not None and sd.current_file is not None:
+                        self.run_script_from_command("CANCEL_PRINT_BASE")
+                    self.run_script_from_command("_ZMOD_CANCEL_PREPARED")
+                except self.error:
+                    if not self.cancel_requested:
+                        raise
     def get_mutex(self):
         return self.mutex
     def create_gcode_command(self, command, commandline, params):
