@@ -287,8 +287,6 @@ class VirtualSD:
             self.next_file_position = next_file_position
             try:
                 self.gcode.run_script(line)
-                if self.gcode.cancel_requested:
-                    self.gcode.check_cancel()
             except self.gcode.error as e:
                 # CANCEL_PRINT выполнится после выхода из обработчика SD.
                 if self.gcode.cancel_requested:
