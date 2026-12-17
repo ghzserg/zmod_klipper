@@ -109,6 +109,8 @@ class GCodeDispatch:
         # Command handling
         self.is_printer_ready = False
         self.mutex = printer.get_reactor().mutex()
+        self.cancel_enabled = False
+        self.cancel_requested = False
         self.output_callbacks = []
         self.base_gcode_handlers = self.gcode_handlers = {}
         self.ready_gcode_handlers = {}
@@ -194,6 +196,13 @@ class GCodeDispatch:
         self._respond_state("Disconnect")
     def _handle_ready(self):
         self.is_printer_ready = True
+        zmod = self.printer.lookup_object("zmod", None)
+        # AD5X подключается после адаптации его VirtualSD.
+        if (not self.cancel_enabled and getattr(zmod, "ff5m", False)
+                and not getattr(zmod, "screen", True)):
+            self.cancel_enabled = True
+            self.register_command("CANCEL", self.cmd_CANCEL,
+                                  desc="Cancel the current operation")
         self.gcode_handlers = self.ready_gcode_handlers
         self._build_status_commands()
         self._respond_state("Ready")
@@ -220,7 +229,11 @@ class GCodeDispatch:
             # Invoke handler for command
             handler = self.gcode_handlers.get(cmd, self.cmd_default)
             try:
+                if self.cancel_requested:
+                    self.check_cancel()
                 handler(gcmd)
+                if self.cancel_requested:
+                    self.check_cancel()
             except self.error as e:
                 self._respond_error(str(e))
                 self.printer.send_event("gcode:command_error")
@@ -237,8 +250,54 @@ class GCodeDispatch:
     def run_script_from_command(self, script):
         self._process_commands(script.split('\n'), need_ack=False)
     def run_script(self, script):
+        if (self.cancel_enabled and self.is_printer_ready
+                and script.strip().upper() == "CANCEL"):
+            self.request_cancel()
+            return
         with self.mutex:
             self._process_commands(script.split('\n'), need_ack=False)
+    def check_cancel(self):
+        if self.cancel_requested:
+            raise self.error("Operation cancelled")
+    def cmd_CANCEL(self, gcmd):
+        self.request_cancel()
+        self.check_cancel()
+    def request_cancel(self):
+        # Не ждём освобождения mutex для отключения нагрева.
+        self.printer.lookup_object("heaters").turn_off_all_heaters()
+        if self.cancel_requested:
+            return
+        self.cancel_requested = True
+        self.printer.get_reactor().register_callback(self._finish_cancel)
+    def _finish_cancel(self, eventtime):
+        with self.mutex:
+            # Новый запрос во время очистки не должен потеряться.
+            self.cancel_requested = False
+            try:
+                if not self.is_printer_ready:
+                    return
+                sd = self.printer.lookup_object("virtual_sdcard", None)
+                stats = self.printer.lookup_object("print_stats", None)
+                if ((sd is not None and sd.is_active())
+                        or (stats is not None and stats.state in ("printing", "paused"))
+                        or (sd is not None and sd.current_file is not None
+                            and stats is not None and stats.state == "error")):
+                    self.run_script_from_command("CANCEL_PRINT")
+                else:
+                    self.run_script_from_command(
+                        "_ZMOD_CANCEL_PREPARED\nTURN_OFF_HEATERS")
+            except self.error:
+                if self.cancel_requested:
+                    return
+                # При ошибке макроса закрываем оставшийся файл SD.
+                self.printer.lookup_object("heaters").turn_off_all_heaters()
+                try:
+                    if sd is not None and sd.current_file is not None:
+                        self.run_script_from_command("CANCEL_PRINT_BASE")
+                    self.run_script_from_command("_ZMOD_CANCEL_PREPARED")
+                except self.error:
+                    if not self.cancel_requested:
+                        raise
     def get_mutex(self):
         return self.mutex
     def create_gcode_command(self, command, commandline, params):
