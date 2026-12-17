@@ -263,6 +263,10 @@ class GCodeDispatch:
         if self.cancel_requested:
             return
         self.cancel_requested = True
+        self.printer.lookup_object("zmod")._cancel_prepared_print()
+        sd = self.printer.lookup_object("virtual_sdcard", None)
+        if sd is not None and sd.is_active():
+            sd.must_pause_work = True
         self.printer.get_reactor().register_callback(self._finish_cancel)
     def _finish_cancel(self, eventtime):
         with self.mutex:
