@@ -90,8 +90,11 @@ class PauseResume:
         self.is_paused = self.pause_command_sent = False
     cmd_CANCEL_PRINT_help = ("Cancel the current print")
     def cmd_CANCEL_PRINT(self, gcmd):
-        if self.is_sd_active() or self.sd_paused:
+        if (self.is_sd_active() or self.sd_paused
+                or self.gcode.cancel_state == 2 and self.v_sd is not None
+                and self.v_sd.current_file is not None):
             self.v_sd.do_cancel()
+            self.sd_paused = False
         else:
             gcmd.respond_info("action:cancel")
         self.cmd_CLEAR_PAUSE(gcmd)
