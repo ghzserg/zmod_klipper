@@ -197,8 +197,7 @@ class GCodeDispatch:
     def _handle_ready(self):
         self.is_printer_ready = True
         zmod = self.printer.lookup_object("zmod", None)
-        if (not self.cancel_enabled
-                and not getattr(zmod, "screen", True)):
+        if not self.cancel_enabled and zmod is not None:
             self.cancel_enabled = True
             self.register_command("CANCEL", self.cmd_CANCEL,
                                   desc="Cancel the current operation")
